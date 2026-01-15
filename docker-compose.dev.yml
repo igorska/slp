@@ -1,0 +1,56 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: nhtsa_postgres_dev
+    environment:
+      POSTGRES_DB: nhtsa_defects
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/schema.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: nhtsa_api_dev
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: nhtsa_defects
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      API_HOST: 0.0.0.0
+      API_PORT: 8000
+      ENVIRONMENT: development
+      NHTSA_API_BASE_URL: https://api.nhtsa.gov
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      # Mount code directories for live reloading (dependencies stay in container)
+      - ./agent:/app/agent
+      - ./api:/app/api
+      - ./config:/app/config
+      - ./database:/app/database
+      - ./ingestion:/app/ingestion
+      - ./data:/app/data
+      # Mount requirements to detect changes
+      - ./requirements.txt:/app/requirements.txt
+    command: uvicorn api.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir /app/api --reload-dir /app/agent --reload-dir /app/config --reload-dir /app/database
+
+volumes:
+  postgres_data:

@@ -1,0 +1,99 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: nhtsa_postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-nhtsa_defects}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "127.0.0.1:5432:5432"  # Only accessible from localhost
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/schema.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks:
+      - nhtsa_network
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: nhtsa_api
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-nhtsa_defects}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      API_HOST: 0.0.0.0
+      API_PORT: 8000
+      ENVIRONMENT: production
+      NHTSA_API_BASE_URL: ${NHTSA_API_BASE_URL:-https://api.nhtsa.gov}
+      # CORS origins - set this to your domain(s)
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-*}
+    ports:
+      - "127.0.0.1:8000:8000"  # Only accessible from localhost (nginx will proxy)
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./data:/app/data
+    command: uvicorn api.main:app --host 0.0.0.0 --port 8000 --workers 2
+    restart: unless-stopped
+    networks:
+      - nhtsa_network
+
+  ingestion:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: nhtsa_ingestion
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-nhtsa_defects}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      NHTSA_API_BASE_URL: ${NHTSA_API_BASE_URL:-https://api.nhtsa.gov}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./data:/app/data
+    command: python -u -m ingestion.main
+    profiles:
+      - ingestion
+    networks:
+      - nhtsa_network
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        - VITE_API_BASE_URL=${VITE_API_BASE_URL:-http://localhost:8000}
+    container_name: nhtsa_frontend
+    ports:
+      - "127.0.0.1:3000:80"  # Only accessible from localhost (nginx will proxy)
+    depends_on:
+      - api
+    restart: unless-stopped
+    networks:
+      - nhtsa_network
+
+volumes:
+  postgres_data:
+    driver: local
+
+networks:
+  nhtsa_network:
+    driver: bridge
